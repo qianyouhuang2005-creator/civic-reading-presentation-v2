@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>公民閱讀小偵探｜意見回饋後台</title>
+<style>
+:root{color-scheme:dark;--background:#0e2537;--surface:#19374b;--ink:#fff5e4;--muted:#c6d5dd;--gold:#efc873;--line:#526e7e}
+*{box-sizing:border-box}body{margin:0;background:var(--background);color:var(--ink);font:16px/1.65 "Microsoft JhengHei","Noto Sans TC",sans-serif}
+main{width:min(94%,62rem);margin:2.2rem auto 4rem}
+a{color:var(--gold)}h1{font-size:clamp(1.55rem,5vw,2.35rem);line-height:1.25;margin:.6rem 0}.intro{color:var(--muted);margin:0 0 1.25rem}
+button{font:inherit;padding:.43rem .75rem;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink);cursor:pointer}button.primary{background:var(--gold);color:#122e46;font-weight:700}button:disabled{opacity:.55;cursor:default}button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.bar{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;padding:.7rem 0;border-block:1px solid var(--line)}
+#notice,#availability{color:var(--muted);margin:.5rem 0}.entry{background:var(--surface);border:1px solid var(--line);border-radius:9px;margin:.7rem 0;padding:.75rem 1rem}.entry time{color:var(--gold)}.entry p{white-space:pre-wrap;overflow-wrap:anywhere;margin:.35rem 0 .1rem}.entry h3{margin:0;font-size:1rem}.entry header{display:flex;align-items:baseline;justify-content:space-between;gap:.6rem;flex-wrap:wrap}
+[hidden]{display:none!important}
+</style>
+<main>
+<a href="presenter.html">← 回講者版</a>
+<h1>意見回饋後台</h1>
+<p class="intro">只供獲授權的組員查看。直播結束後，觀眾仍可透過原本的簡報連結留言。</p>
+<div class="bar"><button id="sign" class="primary" type="button" disabled>Google 登入</button><div id="notice" role="status" aria-live="polite">正在連線…</div></div>
+<section id="dashboard" hidden aria-label="匿名回饋">
+<p id="availability" role="status">正在讀取回饋設定…</p>
+<button id="toggle" type="button" disabled>關閉回饋</button>
+<h2>收到的回饋</h2>
+<p id="empty">目前沒有回饋。</p>
+<div id="feed"></div><button id="older" type="button" hidden>載入更早的回饋</button>
+</section>
+</main>
+<script type="module">
+const $=id=>document.getElementById(id);
+const config={apiKey:'AIzaSyDhDKStVg8pxTZv1bFrJEidzHFgqWi13og',authDomain:'civic-reading-presentation-v3.firebaseapp.com',projectId:'civic-reading-presentation-v3',appId:'1:888377039469:web:ec18a482e5fa6a490a7d64'};
+const load=name=>import('https://www.gstatic.com/firebasejs/13.4.0/firebase-'+name+'.js');
+try {
+  const [appSdk,authSdk,dbSdk]=await Promise.all(['app','auth','firestore'].map(load));
+  const app=appSdk.initializeApp(config,'mayor-presenter');
+  const auth=authSdk.getAuth(app);
+  const db=dbSdk.getFirestore(app);
+  const room=dbSdk.doc(db,'presentationFeedback','final-v1');
+  const entries=dbSdk.collection(room,'entries');
+  const order=dbSdk.orderBy('at','desc');
+  const batch=50;
+  let unwatch=[];
+  let mostRecent=[];
+  let prior=[];
+  let hasOlder=false;
+  let available=true;
+  let cursor=null;
+  let connected=false;
+  let generation=0;
+  const notice=message=>{$('notice').textContent=message};
+  function actionError(){
+    notice('操作未完成，請確認連線及組員權限後重試。');
+  }
+  function render(){
+    const records=[...new Map([...mostRecent,...prior].map(doc=>[doc.id,doc])).values()];
+    const cards=records.map(doc=>{
+      const data=doc.data();
+      const article=document.createElement('article');
+      article.className='entry';
+      const header=document.createElement('header');
+      const title=document.createElement('h3');
+      title.textContent='投影片第 '+data.pageNumber+' 頁';
+      const time=document.createElement('time');
+      const date=data.at?.toDate();
+      if(date){
+        time.dateTime=date.toISOString();
+        time.textContent=new Intl.DateTimeFormat('zh-TW',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Taipei'}).format(date);
+      }
+      const body=document.createElement('p');
+      body.textContent=data.text;
+      header.append(title,time);
+      article.append(header,body);
+      return article;
+    });
+    $('feed').replaceChildren(...cards);
+    $('empty').hidden=cards.length>0 || !connected;
+    $('older').hidden=!hasOlder;
+  }
+  $('sign').disabled=false;
+  $('sign').onclick=async()=>{
+    try{
+      if(auth.currentUser)await authSdk.signOut(auth);
+      else await authSdk.signInWithPopup(auth,new authSdk.GoogleAuthProvider());
+    }catch{actionError()}
+  };
+  $('toggle').onclick=async()=>{
+    const button=$('toggle');
+    button.disabled=true;
+    try{await dbSdk.setDoc(room,{open:!available})}
+    catch{actionError()}
+    finally{button.disabled=false}
+  };
+  $('older').onclick=async()=>{
+    if(!cursor)return;
+    const request=generation;
+    $('older').disabled=true;
+    try{
+      const snapshot=await dbSdk.getDocsFromServer(dbSdk.query(entries,order,dbSdk.startAfter(cursor),dbSdk.limit(batch)));
+      if(request!==generation)return;
+      prior.push(...snapshot.docs);
+      cursor=snapshot.docs.at(-1)||cursor;
+      hasOlder=snapshot.size===batch;
+      render();
+    }catch{actionError()}
+    finally{$('older').disabled=false}
+  };
+  authSdk.onAuthStateChanged(auth,async user=>{
+    const request=++generation;
+    unwatch.forEach(stop=>stop());
+    unwatch=[];
+    mostRecent=[];
+    prior=[];
+    connected=false;
+    cursor=null;
+    hasOlder=false;
+    render();
+    $('dashboard').hidden=true;
+    $('sign').textContent=user?'登出':'Google 登入';
+    if(!user || user.isAnonymous){notice('請以獲授權的 Google 帳號登入。');return}
+    notice('正在確認組員權限…');
+    let allowed=false;
+    try{await dbSdk.getDocFromServer(dbSdk.doc(db,'privateAdmin','probe'));allowed=true}catch{}
+    if(!allowed&&user.email){
+      try{allowed=(await dbSdk.getDocFromServer(dbSdk.doc(db,'members',user.email))).exists()}catch{}
+    }
+    if(request!==generation)return;
+    if(!allowed){notice('此帳號沒有回饋後台權限。');return}
+    $('dashboard').hidden=false;
+    notice('已登入回饋後台');
+    unwatch.push(dbSdk.onSnapshot(room,snapshot=>{
+      available=snapshot.data()?.open!==false;
+      $('availability').textContent=available?'回饋開放中，直播結束後仍可留言。':'回饋已關閉。';
+      $('toggle').textContent=available?'關閉回饋':'重新開放回饋';
+      $('toggle').disabled=false;
+    },actionError));
+    unwatch.push(dbSdk.onSnapshot(dbSdk.query(entries,order,dbSdk.limit(batch)),snapshot=>{
+      if(prior.length){
+        const newIds=new Set(snapshot.docs.map(doc=>doc.id));
+        prior=[...mostRecent.filter(doc=>!newIds.has(doc.id)),...prior];
+      }else{
+        cursor=snapshot.docs.at(-1)||null;
+        hasOlder=snapshot.size===batch;
+      }
+      mostRecent=snapshot.docs;
+      connected=true;
+      render();
+    },()=>{
+      mostRecent=[];
+      prior=[];
+      connected=false;
+      render();
+      $('dashboard').hidden=true;
+      actionError();
+    }));
+  });
+} catch {
+  $('notice').textContent='無法連線至回饋後台，請稍後重新整理。';
+}
+</script>
+</html>

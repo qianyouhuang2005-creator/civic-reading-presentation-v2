@@ -77,8 +77,26 @@ body:not(.presentation-mode) #presentationTools{display:none}
 .presentation-mode.timer-pinned.presentation-awake footer{background:#092335ee;border-color:#527285}
 .presentation-mode #livePoll{bottom:3.9rem}
 @media(max-width:680px){body>header{font-size:.84rem;gap:.25rem;padding:.3rem}.compact-menu #nav,.compact-popover{right:auto;left:0}.presentation-mode footer{flex-wrap:wrap}.presentation-mode footer button{padding:.32rem .46rem}.presentation-mode #presentationTools button{font-size:.78rem}}
+#feedbackOpen{flex:none}
+#feedbackOpen[hidden]{display:none}
+.presentation-mode #feedbackOpen{position:fixed;z-index:18;right:.55rem;bottom:max(.75rem,env(safe-area-inset-bottom));pointer-events:auto;background:#102b40e8;color:#fff4da;border-color:#a78b54;font-size:.8rem;padding:.5rem .65rem}
+.presentation-mode.presentation-awake #feedbackOpen{bottom:max(3.5rem,calc(env(safe-area-inset-bottom) + 3.3rem))}
+body:has(#gameview:not([hidden])) #feedbackOpen{visibility:hidden}
+#feedbackDialog{width:min(31rem,calc(100vw - 1.4rem));max-height:85dvh;border:1px solid var(--gold);border-radius:14px;background:#132e43;color:var(--paper);padding:clamp(.85rem,4vw,1.35rem);z-index:25}
+#feedbackDialog::backdrop{background:#081826b8}
+#feedbackDialog h2{font-size:1.35rem;margin-bottom:.5rem}
+#feedbackDialog label{display:block;margin:.7rem 0 .35rem}
+#feedbackText{display:block;width:100%;font:inherit;padding:.65rem;border-radius:7px;background:#fff9eb;color:#122e46;resize:vertical}
+#feedbackDialog .feedback-actions{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:.7rem}
+#feedbackPage,#feedbackMessage{font-size:.92rem;color:#f2d698}
 </style>
-</head><body class=""><header><strong>◈ 城市閱讀調查局　/　期末報告</strong><details id="chapterMenu" class="compact-menu"><summary>章節</summary><nav id="nav" aria-label="章節導覽"></nav></details><div class="headerActions"><button id="fullscreen">全螢幕</button></div><div id="liveRibbon" hidden><button id="liveBadge" aria-label="直播與跟頁設定" aria-expanded="false"><i></i><span>直播</span></button><div id="liveControls" hidden aria-label="現場互動"></div></div><section id="livePoll" hidden aria-label="匿名投票"></section><div id="presentationTools" hidden><button id="fitMode" aria-pressed="false">放大閱讀</button><button id="leavePresentation">退出全螢幕</button></div></header>
+</head><body class=""><header><strong>◈ 城市閱讀調查局　/　期末報告</strong><details id="chapterMenu" class="compact-menu"><summary>章節</summary><nav id="nav" aria-label="章節導覽"></nav></details><div class="headerActions"><button id="fullscreen">全螢幕</button></div><div id="liveRibbon" hidden><button id="liveBadge" aria-label="直播與跟頁設定" aria-expanded="false"><i></i><span>直播</span></button><div id="liveControls" hidden aria-label="現場互動"></div></div><section id="livePoll" hidden aria-label="匿名投票"></section><div id="presentationTools" hidden><button id="fitMode" aria-pressed="false">放大閱讀</button><button id="leavePresentation">退出全螢幕</button></div><button type="button" id="feedbackOpen" hidden aria-haspopup="dialog">意見回饋</button></header><dialog id="feedbackDialog" aria-labelledby="feedbackHeading">
+<h2 id="feedbackHeading">匿名意見回饋</h2><p id="feedbackPage"></p>
+<form id="feedbackForm"><label for="feedbackText">想告訴我們什麼？</label>
+<textarea id="feedbackText" rows="4" maxlength="500" required placeholder="寫下你的建議或問題"></textarea>
+<p class="small">最多 500 字。請勿填寫姓名、聯絡方式或其他個人資料。</p>
+<p id="feedbackMessage" role="status" aria-live="polite"></p>
+<div class="feedback-actions"><button type="submit" class="gold">送出回饋</button><button id="feedbackFollow" type="button">回到講者頁</button><button id="feedbackClose" type="button">關閉</button></div></form></dialog>
 <main class="main">
 <section class="slide" id="slide" aria-live="polite"></section>
 <aside id="notes" hidden=""><h3>講者提示</h3><div id="noteText"></div></aside>
@@ -392,6 +410,12 @@ async function run(){
   const activePage=()=>slides[i]?.liveId ?? '';
   const pollNow=()=>validState() && current.poll && current.poll.id ? current.poll : null;
   const labels=['A','B','C','D'];
+  mountFeedback({
+    auth,authSdk,db,dbSdk,
+    onOpen:()=>{following=false;drawStatus()},
+    onFollow:()=>{following=true;syncPage();drawStatus()},
+  });
+
 
   function button(parent,label,onClick){
     const element=document.createElement('button');
@@ -643,6 +667,77 @@ async function run(){
       renderPoll();
     }
   },15000);
+}
+
+function mountFeedback({auth,authSdk,db,dbSdk,onOpen,onFollow}){
+  const launch=document.getElementById('feedbackOpen');
+  const dialog=document.getElementById('feedbackDialog');
+  const form=document.getElementById('feedbackForm');
+  const input=document.getElementById('feedbackText');
+  const message=document.getElementById('feedbackMessage');
+  const submit=form.querySelector('button[type=submit]');
+  const room=dbSdk.doc(db,'presentationFeedback','final-v1');
+  let open=false;
+  let page;
+  let busy=false;
+  let currentAttempt=null;
+  let cooldownUntil=0;
+  dbSdk.onSnapshot(room,snapshot=>{
+    open=snapshot.data()?.open!==false;
+    launch.hidden=!open;
+    submit.disabled=busy||!open;
+    if(!open&&dialog.open)message.textContent='回饋已關閉。你仍可複製已輸入的文字。';
+  },()=>{launch.hidden=true});
+  launch.onclick=()=>{
+    const slide=slides[i];
+    page={pageId:slide.liveId,pageNumber:i+1};
+    message.textContent='';
+    document.getElementById('feedbackPage').textContent='第 '+page.pageNumber+' 頁 · '+slide.title;
+    onOpen();
+    dialog.showModal();
+    input.focus();
+  };
+  document.getElementById('feedbackClose').onclick=()=>dialog.close();
+  document.getElementById('feedbackFollow').onclick=()=>{dialog.close();onFollow()};
+  dialog.addEventListener('close',()=>{if(!launch.hidden)launch.focus()});
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(busy||!open)return;
+    const content=input.value.trim();
+    if(!content){message.textContent='請輸入回饋內容。';input.focus();return}
+    if(Date.now()<cooldownUntil){message.textContent='請稍候幾秒，再送出下一則回饋。';return}
+    if(!currentAttempt||currentAttempt.content!==content||currentAttempt.pageId!==page.pageId){
+      currentAttempt={id:crypto.randomUUID(),content,...page};
+    }
+    const attempt=currentAttempt;
+    busy=true;
+    submit.disabled=true;
+    message.textContent='正在送出…';
+    try{
+      await auth.authStateReady();
+      const user=auth.currentUser||(await authSdk.signInAnonymously(auth)).user;
+      const receipt=dbSdk.doc(room,'receipts',user.uid);
+      const entry=dbSdk.doc(room,'entries',attempt.id);
+      await dbSdk.runTransaction(db,async transaction=>{
+        const previous=(await transaction.get(receipt)).data();
+        if(previous?.entry===attempt.id)return;
+        if(previous?.at?.toMillis()>Date.now()-10000)throw Error('請稍候幾秒，再送出下一則回饋。');
+        transaction.set(receipt,{entry:attempt.id,at:dbSdk.serverTimestamp()});
+        transaction.set(entry,{text:attempt.content,pageId:attempt.pageId,pageNumber:attempt.pageNumber,at:dbSdk.serverTimestamp()});
+      });
+      cooldownUntil=Date.now()+10000;
+      currentAttempt=null;
+      if(input.value.trim()===attempt.content)input.value='';
+      message.textContent='已收到回饋，謝謝你。';
+    }catch(error){
+      message.textContent=error.code==='permission-denied'?
+        '暫時無法送出。請確認回饋仍開放，稍後再試。':
+        error.message?.startsWith('請稍候')?error.message:'送出失敗，文字已保留。請檢查網路後再試。';
+    }finally{
+      busy=false;
+      submit.disabled=!open;
+    }
+  };
 }
 
 </script>
